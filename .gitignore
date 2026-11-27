@@ -1,0 +1,71 @@
+.env
+*.db
+__pycache__/
+.pytest_cache/
+*.pyc
+media/
+backend/data/
+backend/media/
+backend/.venv/
+frontend/node_modules/
+*.log
+*.json.key
+*.service-account.json
+
+secrets/*
+!secrets/.gitkeep
+backups/
+__pycache__/
+.pytest_cache/
+.venv/
+
+# CORIVA_GROWTHOS_GIT_SAFETY_BEGIN
+# Secrets and configuration
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+secrets/
+**/secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.json.key
+*.service-account.json
+*credentials*.txt
+# Private sessions and persistence
+**/.sessions/
+**/.wwebjs_auth/
+**/.wwebjs_cache/
+**/auth_info_baileys/
+**/session-data/
+backend/data/
+backend/media/
+media/
+backups/
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql
+*.backup
+# Regenerated dependencies and build output
+.venv/
+**/.venv/
+**/node_modules/
+**/.next/
+**/.turbo/
+**/__pycache__/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/coverage/
+*.py[cod]
+*.log
+# Local archives
+*.zip
+*.7z
+# CORIVA_GROWTHOS_GIT_SAFETY_END

@@ -1,0 +1,10 @@
+{
+ "name":"coriva-growthos-whatsapp-web-bridge",
+ "private":true,
+ "version":"0.1.0",
+ "description":"Opt-in inbound WhatsApp Web bridge (unofficial) for CORIVA internal use",
+ "main":"index.js",
+ "scripts":{"start":"node index.js","check":"node --check index.js && node --test policy.test.js"},
+ "dependencies":{"whatsapp-web.js":"git+https://github.com/wwebjs/whatsapp-web.js.git#38eb45b2759450cc6fccb6a7a3f2cbc3bdb87db2","qrcode":"1.5.4"},
+ "engines":{"node":">=20"}
+}

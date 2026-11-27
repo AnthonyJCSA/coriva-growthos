@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080d1d"><meta name="description" content="CORIVA GrowthOS — plataforma privada de marketing B2B asistido por IA"><title>CORIVA · GrowthOS</title><link rel="stylesheet" href="/assets/style.css"></head>
+<body>
+<div class="login-layer" id="login"><div class="login-card"><div class="brand-logomark">C</div><small>ACCESO PRIVADO · CORIVA PERÚ</small><h1>Growth<span>OS</span></h1><p>Tu centro de operaciones de marketing, automatización y ventas empresariales.</p><form id="login-form"><label>Clave del sistema</label><input id="login-key" type="password" placeholder="APP_API_KEY de tu archivo .env" autocomplete="off" required><button class="btn primary full" type="submit">Acceder al espacio <span>→</span></button></form><div class="tiny">Solo para uso interno. Los cambios en plataformas externas requieren autorización.</div></div></div>
+<div class="app" id="app" hidden>
+ <aside class="sidebar">
+  <div class="logo"><div class="brand-logomark">C</div><div><strong>CORIVA</strong><small>GROWTH OS / INTERNO</small></div></div>
+  <nav id="nav">
+   <div class="nav-cap">AGENCIA AUTÓNOMA</div>
+   <button data-page="copilot" class="navitem"><span>✺</span> Director de Growth</button>
+   <button data-page="approvals" class="navitem"><span>✓</span> Aprobaciones</button>
+   <button data-page="knowledge" class="navitem"><span>◉</span> Mi conocimiento</button>
+   <button data-page="autopilot" class="navitem"><span>↻</span> Pilotos y ciclos</button>
+   <button data-page="growthStudio" class="navitem active"><span>✦</span> Growth Studio 3.0</button>
+   <div class="nav-cap">HERRAMIENTAS AVANZADAS</div>
+   <button data-page="overview" class="navitem"><span>◈</span> Visión general</button>
+   <button data-page="agents" class="navitem"><span>✧</span> Agentes de IA</button>
+   <button data-page="modelHub" class="navitem"><span>⚡</span> Model Hub</button>
+   <button data-page="campaigns" class="navitem"><span>◎</span> Publicidad</button>
+   <button data-page="creatives" class="navitem"><span>▧</span> Contenido</button>
+   <button data-page="video" class="navitem"><span>▣</span> Video Studio</button>
+   <div class="nav-cap">OPERACIONES</div>
+   <button data-page="crm" class="navitem"><span>☷</span> CRM / Leads</button>
+   <button data-page="whatsapp" class="navitem"><span>◌</span> WhatsApp</button>
+   <button data-page="meetings" class="navitem"><span>▦</span> Agenda</button>
+   <button data-page="analytics" class="navitem"><span>↗</span> Analítica</button>
+   <div class="nav-cap">CONFIGURACIÓN</div>
+   <button data-page="settings" class="navitem"><span>⚙</span> Mi empresa</button>
+   <button data-page="audit" class="navitem"><span>▤</span> Auditoría</button>
+  </nav>
+  <div class="sidebar-foot"><div class="online"></div><div><strong>Modo privado</strong><small>Control humano activo</small></div><button class="iconbtn" id="logout" title="Salir">↪</button></div>
+ </aside>
+ <div class="main-wrap"><header class="topbar"><div><button class="mobile-menu iconbtn" id="mobile-menu">☰</button><span class="breadcrumbs">CORIVA <span>/</span> <b id="page-breadcrumb">Visión general</b></span></div><div class="top-actions"><span class="secure-pill">● Aprobación manual</span><button class="btn ghost small" id="refresh">↻ Actualizar</button></div></header><main id="content" class="content"></main><footer class="footer">CORIVA PERÚ S.A.C. · GrowthOS v3.3.0 · Uso interno · Datos reales, cero resultados simulados</footer></div>
+</div>
+<div id="toast" class="toast" role="status"></div>
+<dialog id="modal"><button class="modal-x" id="close-modal">×</button><div id="modal-body"></div></dialog>
+<script src="/assets/app.js" defer></script>
+<script src="/assets/copilot.js" defer></script>
+<script src="/assets/v3.js" defer></script>
+<script src="/assets/whatsapp-web.js" defer></script>
+<script src="/assets/model-hub.js" defer></script>
+</body></html>

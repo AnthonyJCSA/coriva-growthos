@@ -1,0 +1,114 @@
+name: coriva-growthos
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: growthos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Ejecuta scripts/setup.ps1}
+      POSTGRES_DB: growthos
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U growthos -d growthos"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks: [internal]
+  api:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://growthos:${POSTGRES_PASSWORD}@db:5432/growthos
+      MEDIA_DIR: /app/media
+    depends_on:
+      db:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - media_data:/app/media
+      - ./secrets:/app/secrets:ro
+    ports:
+      - "127.0.0.1:8078:8000"
+    networks: [internal]
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://growthos:${POSTGRES_PASSWORD}@db:5432/growthos
+      MEDIA_DIR: /app/media
+    depends_on:
+      api:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - media_data:/app/media
+      - ./secrets:/app/secrets:ro
+    networks: [internal]
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    depends_on: [api]
+    ports:
+      - "127.0.0.1:3078:80"
+    networks: [internal]
+  wa-web:
+    profiles: [whatsapp-web]
+    build: ./whatsapp-bridge
+    restart: unless-stopped
+    environment:
+      WA_WEB_BRIDGE_SECRET: ${WA_WEB_BRIDGE_SECRET:-disabled}
+      WA_WEB_BACKEND_URL: http://api:8000
+      WA_WEB_BRIDGE_PORT: 3099
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - wa_web_session:/app/.sessions
+    networks: [internal]
+    # No host ports: only backend can access the session/QR and send endpoint.
+  # Automation optional. Never active until configured and manually activated.
+  n8n:
+    profiles: [automation]
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    environment:
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      GENERIC_TIMEZONE: America/Lima
+      TZ: America/Lima
+    ports:
+      - "127.0.0.1:5679:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks: [internal]
+  ollama:
+    profiles: [models]
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11435:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    networks: [internal]
+networks:
+  internal:
+    driver: bridge
+volumes:
+  pg_data:
+  media_data:
+  n8n_data:
+  ollama_models:
+
+  wa_web_session:

@@ -1,0 +1,10 @@
+{
+  "name": "CORIVA GrowthOS - Revision diaria (ACTIVAR MANUALMENTE)",
+  "nodes": [
+    {"parameters":{"rule":{"interval":[{"field":"cronExpression","expression":"0 9 * * 1-5"}]}},"id":"schedule","name":"Lunes-Viernes 09:00 Lima","type":"n8n-nodes-base.scheduleTrigger","typeVersion":1.2,"position":[250,300]},
+    {"parameters":{"method":"POST","url":"http://api:8000/api/automation/daily-review","sendHeaders":true,"headerParameters":{"parameters":[{"name":"X-API-Key","value":"REEMPLAZAR_CON_APP_API_KEY_EN_N8N"}]},"options":{}},"id":"review","name":"Revisar y crear tareas, SIN activar campañas","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[510,300]}
+  ],
+  "connections":{"Lunes-Viernes 09:00 Lima":{"main":[[{"node":"Revisar y crear tareas, SIN activar campañas","type":"main","index":0}]]}},
+  "settings":{"timezone":"America/Lima"},
+  "active":false
+}

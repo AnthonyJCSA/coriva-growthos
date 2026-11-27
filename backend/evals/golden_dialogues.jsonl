@@ -1,0 +1,40 @@
+{"id": "REAL_001", "message": "Sí, quiero continuar con la demostración, qué información necesita de mí", "intent": "demo_funnel", "facts": {"demo_requested": true}, "prospect": {"demo_requested": true, "email_received": false}, "next_required_field": "email", "funnel_stage": "collecting_email"}
+{"id": "REAL_002", "message": "Quiero la demostración", "intent": "demo_funnel", "facts": {"demo_requested": true}}
+{"id": "REAL_003", "message": "¿Qué información necesita de mí?", "intent": "demo_funnel", "facts": {"demo_requested": true}}
+{"id": "REAL_004", "message": "¿Cómo hacemos para agendar la demostración?", "intent": "demo_funnel", "facts": {"demo_requested": true}}
+{"id": "REAL_005", "message": "OK, para cuándo y qué necesita de mi correo, número o que hace falta", "intent": "demo_funnel", "facts": {"demo_requested": true}}
+{"id": "REAL_006", "message": "¿Qué datos necesito enviarle para continuar?", "intent": "demo_funnel", "facts": {"demo_requested": true}}
+{"id": "REAL_007", "message": "Información de TradeOS", "intent": "product_information_with_demo_cta", "facts": {"demo_requested": true}}
+{"id": "REAL_008", "message": "Cuáles son sus precios?", "intent": "product_information_with_demo_cta", "facts": {"demo_requested": true}}
+{"id": "REAL_009", "message": "¿Cómo lo puedo adquirir?", "intent": "purchase_funnel", "facts": {}}
+{"id": "REAL_010", "message": "Buenas tardes", "intent": "general", "facts": {}}
+{"id": "REAL_011", "message": "Información tradeOS", "intent": "product_information", "facts": {}}
+{"id": "REAL_012", "message": "Me pueden enviar información por favor", "intent": "product_information", "facts": {}}
+{"id": "REAL_013", "message": "Quiero una demostración", "intent": "demo_funnel", "facts": {}}
+{"id": "REAL_014", "message": "Necesito una demostración", "intent": "demo_funnel", "facts": {}}
+{"id": "REAL_015", "message": "Sí", "intent": "product_information", "facts": {}, "previous_reply": "¿Puedo enviarte información de TradeOS?"}
+{"id": "REAL_016", "message": "Sí, por favor", "intent": "demo_funnel", "facts": {"demo_requested": true}, "previous_reply": "¿Te gustaría agendar una demostración?"}
+{"id": "REAL_017", "message": "¿Qué funcionalidades incluye TradeOS?", "intent": "product_information", "facts": {}}
+{"id": "REAL_018", "message": "¿Cuánto cuesta?", "intent": "product_information", "facts": {}}
+{"id": "REAL_019", "message": "De acuerdo gracias", "intent": "demo_funnel", "facts": {"demo_requested": true}}
+{"id": "REAL_020", "message": "Q capibarelos", "intent": "demo_funnel", "facts": {"demo_requested": true}}
+{"id": "NORM_001", "message": "Hola soy Carlos, ¿cómo funciona TradeOS?", "intent": "product_information", "facts": {}}
+{"id": "NORM_002", "message": "Cotizaciones logísticas y documentos, ¿qué incluye?", "intent": "product_information", "facts": {}}
+{"id": "NORM_003", "message": "Si quiero contratar el sistema", "intent": "purchase_funnel", "facts": {}}
+{"id": "NORM_004", "message": "¿Dónde lo compro?", "intent": "purchase_funnel", "facts": {}}
+{"id": "NORM_005", "message": "¿Qué servicios ofrecen?", "intent": "general", "facts": {}}
+{"id": "NORM_006", "message": "¿Requiero instalar algo?", "intent": "general", "facts": {}}
+{"id": "NORM_007", "message": "Necesito el brochure", "intent": "product_information", "facts": {}}
+{"id": "NORM_008", "message": "Quiero consultar una tarifa", "intent": "product_information", "facts": {}}
+{"id": "NORM_009", "message": "Me gustaría coordinar una reunión de demostración", "intent": "demo_funnel", "facts": {}}
+{"id": "NORM_010", "message": "Prefiero el jueves a las 4 pm", "intent": "demo_funnel", "facts": {"demo_requested": true}}
+{"id": "NORM_011", "message": "Este es mi correo: test@agencia.example", "intent": "demo_funnel", "facts": {"demo_requested": true}, "prospect": {"demo_requested": true, "email_received": true, "company_received": false}, "next_required_field": "company", "funnel_stage": "collecting_company"}
+{"id": "NORM_012", "message": "Mi empresa se llama Transportes del Sur", "intent": "demo_funnel", "facts": {"demo_requested": true}, "prospect": {"demo_requested": true, "email_received": true, "company_received": true}, "next_required_field": "contact_name", "funnel_stage": "collecting_contact_name"}
+{"id": "NORM_013", "message": "Me llamo Elena Soto", "intent": "demo_funnel", "facts": {"demo_requested": true}, "prospect": {"demo_requested": true, "email_received": true, "company_received": true, "contact_name_confirmed": true}, "next_required_field": "availability", "funnel_stage": "collecting_availability"}
+{"id": "NORM_014", "message": "Viernes por la tarde", "intent": "demo_funnel", "facts": {"demo_requested": true}, "prospect": {"demo_requested": true, "email_received": true, "company_received": true, "contact_name_confirmed": true, "availability_preference": true}, "next_required_field": "pending_confirmation", "funnel_stage": "ready_for_human_confirmation"}
+{"id": "NORM_015", "message": "Muchas gracias", "intent": "general", "facts": {}}
+{"id": "NORM_016", "message": "¿Cuáles son las características?", "intent": "product_information", "facts": {}}
+{"id": "NORM_017", "message": "Tenemos 5 usuarios, ¿que hace el sistema?", "intent": "product_information", "facts": {}}
+{"id": "NORM_018", "message": "Estoy interesado en comprar", "intent": "purchase_funnel", "facts": {}}
+{"id": "NORM_019", "message": "¿Cuánto sale la licencia?", "intent": "product_information", "facts": {}}
+{"id": "NORM_020", "message": "¿Puedo tener una demo?", "intent": "demo_funnel", "facts": {}}
