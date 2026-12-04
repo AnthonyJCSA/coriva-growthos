@@ -263,8 +263,27 @@ def safe_context(db,chat,product,question='',limit=3):
     """
     from .autopilot_models import Knowledge
     if not product:return []
-    docs=db.scalars(select(Knowledge).where(Knowledge.status=='approved')
-                    .order_by(Knowledge.created_at.desc()).limit(150)).all()
+    # A new project's approved knowledge is strictly scoped by project links.
+    # Old products continue with the historical shared retrieval policy until
+    # their docs are explicitly assigned, preventing a breaking data migration.
+    from .project_models import GrowthProject, GrowthProjectLink
+    scope=db.scalar(select(GrowthProject).where(GrowthProject.product_id==product.id))
+    if scope and scope.knowledge_mode=='scoped':
+        allowed=db.scalars(select(GrowthProjectLink.resource_id).where(
+            GrowthProjectLink.project_id==scope.id,
+            GrowthProjectLink.resource_type=='knowledge')).all()
+        if not allowed:return []
+        docs=db.scalars(select(Knowledge).where(Knowledge.status=='approved',
+            Knowledge.id.in_(allowed)).order_by(Knowledge.created_at.desc()).limit(150)).all()
+    else:
+        # Legacy shared search must never read documents exclusively assigned
+        # to a different project, even if the body mentions the same product.
+        forbidden=set(db.scalars(select(GrowthProjectLink.resource_id).where(
+            GrowthProjectLink.resource_type=='knowledge',
+            GrowthProjectLink.project_id!=(scope.id if scope else ''))).all())
+        candidates=db.scalars(select(Knowledge).where(Knowledge.status=='approved')
+                        .order_by(Knowledge.created_at.desc()).limit(300)).all()
+        docs=[d for d in candidates if d.id not in forbidden][:150]
     label=normalized(product.name)
     # Stop words deliberately remove sales-process terms so 'informacion de mi'
     # never becomes a high-ranking product-document query.
@@ -275,7 +294,7 @@ def safe_context(db,chat,product,question='',limit=3):
     ranked=[]
     for doc in docs:
         full=(doc.title or '')+' '+(doc.body or '')
-        if label not in normalized(full):continue
+        if not (scope and scope.knowledge_mode=='scoped') and label not in normalized(full):continue
         body=doc.body or ''
         # Split by paragraphs and headings with slight overlap, never pass entire
         # documents into the prompt. Long sections are split into 1,000-char chunks.

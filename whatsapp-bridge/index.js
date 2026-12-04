@@ -2,8 +2,9 @@
 /** Unofficial WhatsApp Web adapter. INBOUND-ONLY auto replies, no bulk outbound/anti-detection. */
 const http=require('node:http');
 const qr=require('qrcode');
-const {Client,LocalAuth}=require('whatsapp-web.js');
+const {Client,LocalAuth,MessageMedia}=require('whatsapp-web.js');
 const {privateType,stableEventId,acceptableReply}=require('./policy');
+const {MAX_B64,sendReply}=require('./payment-media');
 const SECRET=process.env.WA_WEB_BRIDGE_SECRET||'';
 const API=process.env.WA_WEB_BACKEND_URL||'http://api:8000';
 if(SECRET.length<30)throw new Error('WA_WEB_BRIDGE_SECRET debe tener 30+ caracteres');
@@ -46,6 +47,12 @@ async function handleMessage(msg,source){
       name:String(msg._data?.notifyName||'').slice(0,180),
       body:typeof msg.body==='string'?msg.body.slice(0,4000):'',
       kind:msg.hasMedia?'media':'text',is_group:false,from_me:false};
+    if(msg.hasMedia && msg.type==='image'){
+      try{
+        const media=await msg.downloadMedia();
+        if(media && /^image\/(png|jpeg|webp)$/.test(media.mimetype) && typeof media.data==='string' && media.data.length<=MAX_B64)data.media_b64=media.data;
+      }catch(err){console.warn('WA image download unavailable');}
+    }
     let answer;
     try{
       answer=await post('/api/wa-web/inbound',data);
@@ -54,7 +61,7 @@ async function handleMessage(msg,source){
     }catch(err){d.backend_errors++;console.error('Error inbound GrowthOS:',String(err.message).slice(0,150));return;}
     if(!acceptableReply(answer))return;
     try{
-      const sent=await client.sendMessage(from,answer.reply,{sendSeen:false});
+      const sent=await sendReply(client,MessageMedia,from,answer);
       await post('/api/wa-web/delivery',{message_id:answer.message_id,state:'auto_sent',external_id:sent?.id?._serialized||''});
       d.replies_sent++;
     }catch(err){

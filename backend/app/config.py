@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     openai_compatible_base_url: str = ''
     openai_compatible_api_key: str = ''
     openai_compatible_model: str = ''
+    # MicroLab: bank account details stay in local .env, never in approved RAG or Git.
+    microlab_payment_instructions_enabled: bool = False
+    microlab_interbank_account: str = ''
+    microlab_interbank_cci: str = ''
 
     @field_validator('ai_provider')
     @classmethod

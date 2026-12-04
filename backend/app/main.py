@@ -27,6 +27,8 @@ from .model_hub import router as model_router
 from .whatsapp_web_models import WebChat,WebMessage,WebPreference
 from .wa_sales_models import WaSalesMemory,WaSalesOpportunity,WaSalesReview
 from .artwork import render_post
+from .projects_api import router as projects_router, bootstrap_projects
+from .project_models import GrowthProject, GrowthProjectLink
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
@@ -35,15 +37,21 @@ async def lifespan(app:FastAPI):
  with SessionLocal() as db:
   if not db.get(Business,1): db.add(Business(id=1));db.commit()
   seed_v3(db)
+  bootstrap_projects(db)
  yield
 
 app=FastAPI(title='CORIVA GrowthOS',version='3.4.0',docs_url='/api/docs',openapi_url='/api/openapi.json',lifespan=lifespan)
 from .autopilot_api import router as autopilot_router
 app.include_router(autopilot_router)
 app.include_router(v3_router)
+app.include_router(projects_router)
 app.include_router(wa_router)
 app.include_router(model_router)
-app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings().app_cors_origins.split(',') if x.strip()],allow_methods=['GET','POST','PUT','DELETE'],allow_headers=['X-API-Key','Content-Type'])
+from .agent41 import router as agent41_router
+app.include_router(agent41_router)
+from .payments41 import router as payments41_router
+app.include_router(payments41_router)
+app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings().app_cors_origins.split(',') if x.strip()],allow_methods=['GET','POST','PUT','PATCH','DELETE'],allow_headers=['X-API-Key','Content-Type'])
 
 def auth(x_api_key:str|None=Header(None)):
  if not x_api_key or not secrets.compare_digest(x_api_key,settings().app_api_key):raise HTTPException(401,'API Key incorrecta')
@@ -110,7 +118,7 @@ def new_lead(db,data:LeadIn):
  return l
 
 @app.get('/api/health')
-def health():return {'ok':True,'name':'CORIVA GrowthOS','version':'3.4.0','mode':'internal'}
+def health():return {'ok':True,'name':'CORIVA GrowthOS','version':'3.4.0','mode':'internal','project_manager_version':'4.0.0-rc2'}
 
 @app.get('/api/integrations',dependencies=[Depends(auth)])
 def integrations():

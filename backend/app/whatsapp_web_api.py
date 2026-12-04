@@ -21,6 +21,9 @@ from .agents import score_lead
 from .v3_models import V3Product, V3Preference
 from .whatsapp_web_models import WebChat, WebMessage, WebPreference
 from .wa_sales_models import WaSalesMemory, WaSalesOpportunity, WaSalesReview
+from .project_models import GrowthProject, GrowthProjectLink
+from . import agent41, payments41
+from .microlab_closer import is_microlab, intent as microlab_intent, reply as microlab_reply, record_inbound as microlab_record_inbound, safety_review as microlab_safety_review
 from .sales_agent_policy import intent_for_turn, missing_field, funnel_stage, decision_report, next_prompt, POLICY_VERSION
 from .wa_sales_engine import sales_funnel_reply, PURCHASE_RE, apply_customer_facts, jload, safe_context, compose_sales_context, review_reply, safe_fallback, EMAIL_RE, clean_name, wants_product_information, strip_role_prefix, handoff_information_text, verified_product_response, safe_demo_followup, next_sales_action
 
@@ -154,8 +157,13 @@ async def logout(db:Session=Depends(dep)):
     return r
 
 @router.get('/chats',dependencies=[Depends(admin)])
-def chats(db:Session=Depends(dep)):
-    allch=db.scalars(select(WebChat).order_by(WebChat.last_inbound_at.desc()).limit(300)).all()
+def chats(project_id:str='',db:Session=Depends(dep)):
+    query=select(WebChat)
+    if project_id:
+        project=db.get(GrowthProject,project_id)
+        if not project:raise HTTPException(404,'Proyecto inexistente')
+        query=query.where(WebChat.product_id==project.product_id)
+    allch=db.scalars(query.order_by(WebChat.last_inbound_at.desc()).limit(300)).all()
     return [{**dictrow(x),'last_message':(lambda y:y.body[:150] if y else '')(db.scalar(select(WebMessage).where(WebMessage.chat_id==x.chat_id).order_by(WebMessage.created_at.desc()).limit(1)))} for x in allch]
 
 @router.get('/chats/{id}/messages',dependencies=[Depends(admin)])
@@ -166,14 +174,21 @@ def messages(id:str,db:Session=Depends(dep)):
 
 class ChatSettings(BaseModel):
     mode:str=Field('bot',pattern='^(bot|human)$')
-    product_id:str=''
+    product_id:str|None=None
 
 @router.put('/chats/{id}',dependencies=[Depends(admin)])
 def chat_update(id:str,p:ChatSettings,db:Session=Depends(dep)):
     c=db.get(WebChat,id)
     if not c:raise HTTPException(404,'No existe')
-    if p.product_id and not db.get(V3Product,p.product_id):raise HTTPException(404,'Producto inexistente')
-    c.mode=p.mode;c.product_id=p.product_id
+    product_id=c.product_id if p.product_id is None else p.product_id
+    if product_id and not db.get(V3Product,product_id):raise HTTPException(404,'Producto inexistente')
+    if c.product_id and c.product_id!=product_id:
+        raise HTTPException(409,'La conversación ya pertenece a otro producto; no se reasigna automáticamente')
+    if product_id and c.lead_id and product_id!=c.product_id:
+        from .projects_api import assign
+        owner=db.scalar(select(GrowthProject).where(GrowthProject.product_id==product_id))
+        if owner:assign(db,owner,'lead',c.lead_id)
+    c.mode=p.mode;c.product_id=product_id
     db.add(Audit(action='wa_handover',entity='whatsapp_web',ref_id=c.id,detail=c.mode));db.commit();return dictrow(c)
 
 STOP={'stop','baja','cancelar','no más mensajes','no mas mensajes','detener'}
@@ -187,22 +202,24 @@ def permitted(c,data,db,now,transactional=False):
     stop=db.get(V3Preference,'emergency_stop')
     if stop and json.loads(stop.value_json or '{}').get('enabled'):
         return False,'pausa_global'
-    if not data['auto_reply'] or c.mode!='bot' or c.opted_out:return False,'manual'
+    if not data['auto_reply'] or c.mode!='bot' or c.opted_out or agent41.globally_opted_out(db,c.chat_id):return False,'manual'
+    if c.product_id:
+        project=db.scalar(select(GrowthProject).where(GrowthProject.product_id==c.product_id))
+        if project and project.status!='active':return False,'project_not_active'
     if not hour_open(data,now):return False,'fuera_horario'
-    if not transactional and c.last_reply_at and (now-c.last_reply_at).total_seconds()<data['min_reply_seconds']:return False,'limite_conversacion'
+    if not transactional and any(x.last_reply_at and (now-x.last_reply_at).total_seconds()<data['min_reply_seconds'] for x in agent41.related_chats(db,c.chat_id)):return False,'limite_conversacion'
     # Count only outgoing auto messages, not manual replies or drafts.
     today=now-timedelta(days=1)
     n=db.scalar(select(func.count(WebMessage.id)).where(WebMessage.state.in_(['auto_pending','auto_sent']),WebMessage.created_at>=today)) or 0
     if n>=data['daily_limit']:return False,'limite_diario'
     return True,'ok'
 
-async def compose_reply(db,c,history,data):
+async def compose_reply(db,c,history,data,agent_override=None):
     """Product-aware sales reply with CRM outcomes, not speculative LLM actions."""
     from .model_hub import runtime_model, chat as llm_chat
     s=settings();provider=data['model_provider']
     active,active_model=runtime_model()
     if provider=='inherited':provider=active
-    if provider not in {'ollama','openai','compatible'}:raise ValueError('Proveedor generativo requerido')
     pid=c.product_id or data.get('product_id','')
     product=db.get(V3Product,pid) if pid else None
     lead=db.get(Lead,c.lead_id) if c.lead_id else None
@@ -215,6 +232,27 @@ async def compose_reply(db,c,history,data):
     previous_agent=next((m.body for m in reversed(history[:-1])
                          if m.direction=='out' and m.body and m.state in {'auto_sent','manual_sent'}),'')
     latest=history[-1].body if history else ''
+    project=agent41.project_for(db,pid)
+    cfg=agent_override or agent41.read_config(project)
+    if cfg.enabled and project and product:
+        event=microlab_intent(latest,previous_agent,facts.get('microlab_stage','')) if is_microlab(product) else intent_for_turn(latest,facts,previous_agent)
+        return await agent41.generate(db,c,history,data,project,product,cfg,ctx,latest,event)
+    if provider not in {'ollama','openai','compatible'}:raise ValueError('Proveedor generativo requerido')
+    # MicroLab Pro uses a dedicated purchase/Free/support policy, NEVER the TradeOS demo funnel.
+    if is_microlab(product):
+        from .config import settings as _settings
+        env=_settings()
+        mi=microlab_intent(latest,previous_agent,facts.get('microlab_stage',''))
+        approved=bool(docs)
+        can_share=bool(env.microlab_payment_instructions_enabled and approved)
+        ctx['microlab']=True
+        ctx['payment_details_authorized']=bool(can_share)
+        ctx['current_intent']=mi
+        ctx['microlab_stage']=facts.get('microlab_stage','discovery')
+        answer=microlab_reply(mi,ctx['microlab_stage'],main_account=env.microlab_interbank_account,
+                      main_cci=env.microlab_interbank_cci,allow_bank_details=can_share,
+                      knowledge_approved=approved)
+        return answer,'policy','microlab_sales_closer_3.5',ctx
     # A single keyword must never override the persisted CRM funnel state.
     # Real production regression: "¿qué información necesita de mí?" was wrongly
     # treated as a request for a new product brochure instead of demo follow-up.
@@ -285,30 +323,112 @@ class Inbound(BaseModel):
     name:str=Field('',max_length=180)
     body:str=Field('',max_length=4000)
     kind:str=Field('text',pattern='^(text|media)$')
+    media_b64:str=Field('',max_length=payments41.MAX_B64)
     is_group:bool=False
     from_me:bool=False
+
+def explicit_project_route(db, text, current_or_default):
+    """Resolve explicit brand names without transferring existing CRM ownership."""
+    patterns = (r'\bmicro[\s-]*lab\b', r'\btrade[\s-]*os\b')
+    hits = [pattern for pattern in patterns if re.search(pattern, text, re.IGNORECASE)]
+    if not hits:
+        return None, ''
+    if len(hits) != 1:
+        return None, 'project_ambiguous'
+    matches = [(project, product) for project, product in db.execute(
+        select(GrowthProject, V3Product).join(V3Product, GrowthProject.product_id == V3Product.id)
+    ).all() if re.search(hits[0], product.name or '', re.IGNORECASE)]
+    if not matches and current_or_default:
+        # Compatibility with a legacy product explicitly configured before project registration.
+        product = db.get(V3Product, current_or_default)
+        if product and re.search(hits[0], product.name or '', re.IGNORECASE):
+            return product.id, ''
+    if len(matches) != 1:
+        return None, 'project_unresolved'
+    project, product = matches[0]
+    if project.status != 'active':
+        return None, 'project_not_active'
+    return product.id, ''
+
 
 @router.post('/inbound',dependencies=[Depends(bridge)])
 async def inbound(p:Inbound,db:Session=Depends(dep)):
     if p.from_me or p.is_group:return {'send':False,'reason':'not_private_inbound'}
-    existing=db.scalar(select(WebMessage).where(WebMessage.external_id==p.event_id))
-    if existing:return {'send':False,'reason':'duplicate'}
+    # The bridge receives the reply for the ORIGINAL physical address. Logical ids
+    # are never passed to WhatsApp; they only index CRM, memory and conversation history.
+    if p.chat_id.startswith('g41:'):return {'send':False,'reason':'invalid_physical_address'}
+    async with agent41.contact_lock(p.chat_id):
+        existing=db.scalar(select(WebMessage).where(WebMessage.external_id==p.event_id))
+        if existing:return {'send':False,'reason':'duplicate'}
+        logical,target,route_error,hold,managed=agent41.resolve(db,p,conf(db).get('product_id',''))
+        command=p.body.strip().casefold()
+        if managed and command in STOP|RESUME:
+            for prior in agent41.related_chats(db,p.chat_id):
+                prior.opted_out=command in STOP
+                if command in STOP:prior.mode='human'
+        payload=p.model_copy(update={'chat_id':logical})
+        return await inbound_turn(payload,db,target,route_error,hold,managed)
+
+async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False):
     now=utcnow()
     chat=db.scalar(select(WebChat).where(WebChat.chat_id==p.chat_id))
+    newly_created=chat is None
     if chat is None:
-        chat=WebChat(chat_id=p.chat_id,phone=p.phone,display_name=clean_name(p.name))
+        chat=WebChat(chat_id=p.chat_id,phone=p.phone,display_name=clean_name(p.name),mode='human' if hold else 'bot')
         db.add(chat);db.flush()
     chat.display_name=clean_name(p.name) or chat.display_name
     chat.last_inbound_at=now
     m=WebMessage(chat_id=p.chat_id,external_id=p.event_id,direction='in',body=p.body,state='received')
     db.add(m)
+    # For new project-scoped chats: capture product at first contact, and do
+    # not reuse a lead with the same phone from another commercial project.
+    # Only brand-new chats inherit the current default. Existing unassigned
+    # chats must not change project silently after the operator switches brands.
+    named_product, route_reason = explicit_project_route(db, p.body, chat.product_id or conf(db).get('product_id','')) if p.kind == 'text' else (None, '')
+    if managed:
+        named_product,route_reason=target,route_error
+    if named_product and not newly_created and chat.product_id != named_product:
+        route_reason = 'project_conflict'
+    if p.body.strip().casefold() in STOP:
+        chat.opted_out=True;chat.mode='human'
+    if route_reason:
+        # Retain inbound in WhatsApp; never alter prior CRM ownership or memory.
+        chat.mode = 'human'
+        db.add(Audit(action='wa_auto_suppressed',entity='whatsapp_web',ref_id=chat.id,detail=route_reason))
+        db.commit()
+        return {'send': False, 'reason': route_reason}
+    incoming_product=chat.product_id or ((named_product or conf(db).get('product_id','')) if newly_created else '')
+    if not newly_created and not chat.product_id and conf(db).get('product_id'):
+        chat.mode='human'
+    scoped_project=db.scalar(select(GrowthProject).where(
+        GrowthProject.product_id==incoming_product,GrowthProject.knowledge_mode=='scoped')) if incoming_product else None
+    if newly_created and incoming_product:
+        chat.product_id=incoming_product
     if not chat.lead_id:
-        found=db.scalar(select(Lead).where(Lead.phone==p.phone)) if p.phone else None
+        found=None
+        if p.phone and scoped_project:
+            same_ids=list(db.scalars(select(GrowthProjectLink.resource_id).where(
+                GrowthProjectLink.project_id==scoped_project.id,GrowthProjectLink.resource_type=='lead')).all())
+            if same_ids:
+                found=db.scalar(select(Lead).where(Lead.phone==p.phone,Lead.id.in_(same_ids)))
+        elif p.phone:
+            owner=db.scalar(select(GrowthProject).where(GrowthProject.product_id==incoming_product)) if incoming_product else None
+            foreign_links=select(GrowthProjectLink.resource_id).where(
+                GrowthProjectLink.resource_type=='lead',GrowthProjectLink.project_id!=(owner.id if owner else ''))
+            foreign_chats=select(WebChat.lead_id).where(WebChat.product_id!='',WebChat.product_id!=incoming_product)
+            found=db.scalar(select(Lead).where(Lead.phone==p.phone,
+                Lead.id.not_in(foreign_links),Lead.id.not_in(foreign_chats)).order_by(Lead.created_at).limit(1))
         if found is None:
             found=Lead(name=clean_name(p.name) or 'Cliente WhatsApp',phone=p.phone,source='whatsapp_web',need='',privacy_accepted=False,consent_marketing=False)
             found.score=score_lead(found.name,found.company,found.email,found.need,found.budget)
             db.add(found);db.flush()
         chat.lead_id=found.id
+        if scoped_project:
+            binding=db.scalar(select(GrowthProjectLink).where(
+                GrowthProjectLink.resource_type=='lead',GrowthProjectLink.resource_id==found.id))
+            if binding and binding.project_id!=scoped_project.id:
+                raise HTTPException(409,'Prospecto de otro proyecto; intervención humana requerida')
+            if not binding: db.add(GrowthProjectLink(project_id=scoped_project.id,resource_type='lead',resource_id=found.id))
     db.add(Touch(lead_id=chat.lead_id,channel='whatsapp_web',direction='in',body=p.body[:2500],status='registrado',external_id='ww:'+p.event_id[:136]))
     command=p.body.strip().casefold()
     if command in STOP:chat.opted_out=True;chat.mode='human'
@@ -320,13 +440,31 @@ async def inbound(p:Inbound,db:Session=Depends(dep)):
             WebMessage.chat_id==p.chat_id,WebMessage.direction=='out',
             WebMessage.state.in_(['auto_sent','manual_sent']))
             .order_by(WebMessage.created_at.desc()).limit(1))
-        apply_customer_facts(db,chat,p.body,p.event_id,
-                             chat.product_id or conf(db).get('product_id',''),
-                             previous_outbound=previous_out.body if previous_out else '')
+        product_id=chat.product_id
+        selected=db.get(V3Product,product_id) if product_id else None
+        if is_microlab(selected):
+            microlab_record_inbound(db,chat,p.body,p.event_id,product_id,
+                                   previous_reply=previous_out.body if previous_out else '')
+        else:
+            apply_customer_facts(db,chat,p.body,p.event_id,product_id,
+                                 previous_outbound=previous_out.body if previous_out else '')
     db.add(Audit(action='wa_inbound',entity='whatsapp_web',ref_id=chat.id,detail=p.kind))
     db.commit()
     data=conf(db)
-    if p.kind!='text' or not p.body.strip():return {'send':False,'reason':'media_handover'}
+    if p.kind=='media':
+        if await payments41.receive_image(db,chat,p):
+            db.commit()
+            allowed,reason=permitted(chat,conf(db),db,utcnow())
+            if not allowed:return {'send':False,'reason':reason}
+            reply='Recibimos tu imagen para revisar el comprobante. El pedido está pendiente de verificación bancaria por CORIVA; todavía no se confirma el pago.'
+            outbound=WebMessage(chat_id=chat.chat_id,direction='out',related_id=p.event_id,body=reply,state='auto_pending')
+            db.add(outbound);chat.last_reply_at=utcnow();db.commit()
+            return {'send':True,'reply':reply,'message_id':outbound.id}
+        db.commit()
+        return {'send':False,'reason':'media_handover'}
+    if not p.body.strip():return {'send':False,'reason':'empty_text'}
+    if command not in STOP and microlab_intent(p.body)=='payment_reported':
+        payments41.report_text(db,chat);db.commit()
     if command in STOP:return {'send':False,'reason':'opted_out'}
     mem=db.get(WaSalesMemory,chat.chat_id)
     customer_facts=jload(mem.facts_json) if mem else {}
@@ -342,7 +480,14 @@ async def inbound(p:Inbound,db:Session=Depends(dep)):
         db.add(WebMessage(chat_id=chat.chat_id,direction='out',related_id=p.event_id,body='',state='model_error',error=type(exc).__name__))
         db.add(Audit(action='wa_model_error',entity='whatsapp_web',ref_id=chat.id,detail=type(exc).__name__))
         db.commit();return {'send':False,'reason':'model_error'}
-    reasons=review_reply(reply,ctx)
+    payment=None
+    if ctx.get('agent41') and ctx.get('agent41_policy'):
+        payment=payments41.qr_reply(db,chat,ctx.get('current_intent'),p.body)
+        if payment:reply=payment['text']
+    if ctx.get('agent41'):
+        reasons=[] if ctx.get('agent41_policy') else agent41.review(reply,ctx)
+    else:
+        reasons=microlab_safety_review(reply,ctx) if ctx.get('microlab') else review_reply(reply,ctx)
     if reasons:
         draft=WebMessage(chat_id=chat.chat_id,direction='out',related_id=p.event_id,body=reply[:1600],state='review_required',error=','.join(reasons)[:250])
         db.add(draft);db.flush()
@@ -359,9 +504,13 @@ async def inbound(p:Inbound,db:Session=Depends(dep)):
         return {'send':False,'reason':reason}
     outbound=WebMessage(chat_id=chat.chat_id,direction='out',related_id=p.event_id,body=reply,state='auto_pending')
     db.add(outbound);chat.last_reply_at=utcnow()
+    if ctx.get('agent41'):
+        db.add(Audit(action='agent41_execution',entity='whatsapp_web',ref_id=chat.id,detail=json.dumps({'provider':provider,'model':model,'intent':ctx.get('current_intent'),'latency_ms':ctx.get('latency_ms'),'provider_error':ctx.get('provider_error'),'sources':len(ctx.get('approved_excerpts',[]))})[:800]))
     db.add(Audit(action='wa_auto_reply',entity='whatsapp_web',ref_id=chat.id,detail=provider+':'+model))
     db.commit()
-    return {'send':True,'reply':reply,'message_id':outbound.id}
+    response={'send':True,'reply':reply,'message_id':outbound.id}
+    if payment and payment.get('media'):response['media']=payment['media']
+    return response
 
 class Delivery(BaseModel):
     message_id:str
@@ -384,11 +533,11 @@ class Outbound(BaseModel):
 async def human_reply(id:str,p:Outbound,db:Session=Depends(dep)):
     c=db.get(WebChat,id)
     if not c or not c.last_inbound_at:raise HTTPException(404,'No existe una conversación entrante')
-    if c.opted_out:raise HTTPException(409,'Contacto solicitó detener mensajes')
+    if agent41.globally_opted_out(db,c.chat_id):raise HTTPException(409,'Contacto solicitó detener mensajes')
     if (utcnow()-c.last_inbound_at).total_seconds()>24*3600:raise HTTPException(409,'Revisión humana: no se envía fuera de 24 horas de la última entrada')
     m=WebMessage(chat_id=c.chat_id,direction='out',body=p.body,state='manual_pending');db.add(m);db.flush();db.commit()
     try:
-        result=await bridge_request('POST','/send',json={'chat_id':c.chat_id,'text':p.body,'message_id':m.id})
+        result=await bridge_request('POST','/send',json={'chat_id':agent41.physical_id(db,c.chat_id),'text':p.body,'message_id':m.id})
         m.state='manual_sent';m.external_id=result.get('external_id') or None
         db.add(Touch(lead_id=c.lead_id,channel='whatsapp_web',direction='out',body=p.body,status='enviado'))
         db.commit();return dictrow(m)
@@ -530,13 +679,13 @@ async def confirm_demo(opportunity_id:str,p:ConfirmDemoIn,db:Session=Depends(dep
     notification='not_requested'
     if p.send_whatsapp_confirmation:
         chat=db.scalar(select(WebChat).where(WebChat.chat_id==op.chat_id))
-        if not chat or chat.opted_out or not chat.last_inbound_at or (utcnow()-chat.last_inbound_at).total_seconds()>86400:
+        if not chat or agent41.globally_opted_out(db,chat.chat_id) or not chat.last_inbound_at or (utcnow()-chat.last_inbound_at).total_seconds()>86400:
             notification='not_permitted_outside_inbound_window'
         else:
             out=WebMessage(chat_id=chat.chat_id,direction='out',body=customer_text,state='manual_pending')
             db.add(out);db.flush();db.commit()
             try:
-                result=await bridge_request('POST','/send',json={'chat_id':chat.chat_id,'text':customer_text,'message_id':out.id})
+                result=await bridge_request('POST','/send',json={'chat_id':agent41.physical_id(db,chat.chat_id),'text':customer_text,'message_id':out.id})
                 out.state='manual_sent';out.external_id=result.get('external_id') or None
                 db.add(Touch(lead_id=lead.id,channel='whatsapp_web',direction='out',body=customer_text,status='enviado'))
                 notification='sent'
@@ -563,7 +712,7 @@ async def review_decision(review_id:str,p:ReviewDecision,db:Session=Depends(dep)
         review.status='rejected';review.decided_at=utcnow();msg.state='review_rejected'
         db.add(Audit(action='wa_review_rejected',entity='whatsapp_web',ref_id=c.id,detail=review.id))
         db.commit();return {'ok':True,'status':'rejected'}
-    if c.opted_out or not c.last_inbound_at or (utcnow()-c.last_inbound_at).total_seconds()>86400:
+    if agent41.globally_opted_out(db,c.chat_id) or not c.last_inbound_at or (utcnow()-c.last_inbound_at).total_seconds()>86400:
         raise HTTPException(409,'No se permite enviar: contacto dado de baja o ventana de conversación vencida')
     body=p.revised_text.strip()
     if not body:raise HTTPException(422,'Escribe una respuesta revisada por un humano antes de enviar')
@@ -572,7 +721,7 @@ async def review_decision(review_id:str,p:ReviewDecision,db:Session=Depends(dep)
     # Manual action, one attempt. Set a durable state before sending to avoid unintended duplicate retry.
     msg.body=body;msg.state='manual_pending';review.status='sending';db.commit()
     try:
-        result=await bridge_request('POST','/send',json={'chat_id':c.chat_id,'text':body,'message_id':msg.id})
+        result=await bridge_request('POST','/send',json={'chat_id':agent41.physical_id(db,c.chat_id),'text':body,'message_id':msg.id})
         msg.state='manual_sent';msg.external_id=result.get('external_id') or None
         review.status='sent';review.decided_at=utcnow()
         db.add(Touch(lead_id=c.lead_id,channel='whatsapp_web',direction='out',body=body,status='enviado'))

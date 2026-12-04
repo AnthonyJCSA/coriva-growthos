@@ -35,7 +35,7 @@ function waSalesView(s,calendarAutomatic=false){
    <p class="mini">No implica consentimiento promocional ni reserva una cita de manera automática.</p></div>`;
 }
 async function whatsappWebPage(){
- const [state,chats,products,calendar,metrics]=await Promise.all([api('/api/wa-web/connection'),api('/api/wa-web/chats'),api('/api/v3/products'),api('/api/wa-web/calendar/status'),api('/api/wa-web/agent/metrics?days=7')]);
+ const [state,chats,products,calendar,metrics]=await Promise.all([api('/api/wa-web/connection'),api((typeof projectFilter==='function'&&projectFilter())?'/api/wa-web/chats?project_id='+encodeURIComponent(projectFilter()):'/api/wa-web/chats'),api('/api/v3/products'),api('/api/wa-web/calendar/status'),api('/api/wa-web/agent/metrics?days=7')]);
  const cfg=state.config||{};
  const qr=(typeof state.qr==='string'&&state.qr.startsWith('data:image/png;base64,'))?`<img src="${h(state.qr)}" alt="QR para vincular WhatsApp" style="max-width:260px;width:100%;border-radius:14px">`:'';
  const selected=chats.find(c=>c.id===waSelectedChat)||chats[0];if(selected)waSelectedChat=selected.id;
