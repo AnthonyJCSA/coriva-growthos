@@ -163,6 +163,8 @@ def review(text,ctx):
     if not raw or len(raw)>850:issues.append('longitud_respuesta')
     if re.search(r'(?im)^\s*(?:cliente|usuario|asistente|bot)\s*:',raw):issues.append('prefijo_rol')
     if any(v in t for v in ('pago verificado','pago fue confirmado','pago aprobado','acceso habilitado','acceso activado','cita confirmada','ventas garantizadas','ingresos garantizados')):issues.append('confirmacion_no_verificada')
+    from .commerce50 import unsafe_claim
+    if unsafe_claim(raw):issues.append('confirmacion_no_verificada')
     if re.search(r'(?i)\b(?:cci|cuenta bancaria|contraseña|api key|clave secreta)\b',raw):issues.append('dato_sensible')
     if redact(raw)!=raw:issues.append('dato_privado')
     allowed=ctx.get('allowed_urls',[])

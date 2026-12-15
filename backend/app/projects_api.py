@@ -249,7 +249,10 @@ def leads(project_id:str,db:Session=Depends(dep)):
     p=get_project(db,project_id)
     ids=project_lead_ids(db,p)
     if not ids:return []
-    return [row(x) for x in db.scalars(select(Lead).where(Lead.id.in_(ids)).order_by(Lead.created_at.desc()).limit(500)).all()]
+    from .commerce50 import lead_summary
+    rows=list(db.scalars(select(Lead).where(Lead.id.in_(ids)).order_by(Lead.created_at.desc()).limit(500)))
+    summaries=lead_summary(db,p.id,[x.id for x in rows])
+    return [{**row(x),**summaries[x.id]} for x in rows]
 
 @router.post('/{project_id}/leads',status_code=201)
 def create_project_lead(project_id:str,v:ProjectLeadIn,db:Session=Depends(dep)):

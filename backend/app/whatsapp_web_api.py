@@ -22,7 +22,7 @@ from .v3_models import V3Product, V3Preference
 from .whatsapp_web_models import WebChat, WebMessage, WebPreference
 from .wa_sales_models import WaSalesMemory, WaSalesOpportunity, WaSalesReview
 from .project_models import GrowthProject, GrowthProjectLink
-from . import agent41, payments41
+from . import agent41, payments41, commerce50
 from .microlab_closer import is_microlab, intent as microlab_intent, reply as microlab_reply, record_inbound as microlab_record_inbound, safety_review as microlab_safety_review
 from .sales_agent_policy import intent_for_turn, missing_field, funnel_stage, decision_report, next_prompt, POLICY_VERSION
 from .wa_sales_engine import sales_funnel_reply, PURCHASE_RE, apply_customer_facts, jload, safe_context, compose_sales_context, review_reply, safe_fallback, EMAIL_RE, clean_name, wants_product_information, strip_role_prefix, handoff_information_text, verified_product_response, safe_demo_followup, next_sales_action
@@ -234,6 +234,11 @@ async def compose_reply(db,c,history,data,agent_override=None):
     latest=history[-1].body if history else ''
     project=agent41.project_for(db,pid)
     cfg=agent_override or agent41.read_config(project)
+    if project and product and (is_microlab(product) or payments41.config_for(db,project)):
+        state_intent=microlab_intent(latest,previous_agent,facts.get('microlab_stage','')) if is_microlab(product) else intent_for_turn(latest,facts,previous_agent)
+        state_answer=commerce50.status_reply(db,c,project,latest,state_intent)
+        if state_answer is not None:
+            return state_answer,'policy','commerce50_payment_state',{**ctx,'agent41':True,'agent41_policy':True,'current_intent':'payment_status','approved_excerpts':docs}
     if cfg.enabled and project and product:
         event=microlab_intent(latest,previous_agent,facts.get('microlab_stage','')) if is_microlab(product) else intent_for_turn(latest,facts,previous_agent)
         return await agent41.generate(db,c,history,data,project,product,cfg,ctx,latest,event)
@@ -449,9 +454,18 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
             apply_customer_facts(db,chat,p.body,p.event_id,product_id,
                                  previous_outbound=previous_out.body if previous_out else '')
     db.add(Audit(action='wa_inbound',entity='whatsapp_web',ref_id=chat.id,detail=p.kind))
+    commerce_project=agent41.project_for(db,chat.product_id)
+    if commerce_project:
+        db.flush();commerce50.event(db,commerce_project.id,'message.received',m.id)
+        if newly_created and chat.lead_id:commerce50.event(db,commerce_project.id,'lead.created',chat.lead_id)
     db.commit()
     data=conf(db)
     if p.kind=='media':
+        related=agent41.related_chats(db,chat.chat_id)
+        open_orders=list(db.scalars(select(payments41.PaymentOrder).where(payments41.PaymentOrder.chat_id.in_([x.chat_id for x in related]),payments41.PaymentOrder.status.in_(['awaiting_payment','pending_verification']))))
+        if open_orders and (len(open_orders)>1 or open_orders[0].chat_id!=chat.chat_id):
+            db.add(Audit(action='payment_media_ambiguous',entity='whatsapp_web',ref_id=chat.id,detail='Comprobante requiere asignación humana; no se adjunta al pedido incorrecto'))
+            db.commit();return {'send':False,'reason':'payment_media_ambiguous'}
         if await payments41.receive_image(db,chat,p):
             db.commit()
             allowed,reason=permitted(chat,conf(db),db,utcnow())
@@ -504,6 +518,8 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
         return {'send':False,'reason':reason}
     outbound=WebMessage(chat_id=chat.chat_id,direction='out',related_id=p.event_id,body=reply,state='auto_pending')
     db.add(outbound);chat.last_reply_at=utcnow()
+    if payment and payment.get('media') and payment.get('order_id'):
+        db.flush();db.add(commerce50.PaymentDispatch(message_id=outbound.id,order_id=payment['order_id']))
     if ctx.get('agent41'):
         db.add(Audit(action='agent41_execution',entity='whatsapp_web',ref_id=chat.id,detail=json.dumps({'provider':provider,'model':model,'intent':ctx.get('current_intent'),'latency_ms':ctx.get('latency_ms'),'provider_error':ctx.get('provider_error'),'sources':len(ctx.get('approved_excerpts',[]))})[:800]))
     db.add(Audit(action='wa_auto_reply',entity='whatsapp_web',ref_id=chat.id,detail=provider+':'+model))
@@ -524,6 +540,10 @@ def delivery(p:Delivery,db:Session=Depends(dep)):
     if not m or m.direction!='out':raise HTTPException(404,'Salida no encontrada')
     if m.state in {'auto_sent','manual_sent'}:return {'ok':True,'deduplicated':True}
     m.state=p.state;m.error=p.error[:250];m.external_id=p.external_id or None
+    dispatch=db.get(commerce50.PaymentDispatch,m.id)
+    if dispatch and p.state=='auto_sent':
+        order=db.get(payments41.PaymentOrder,dispatch.order_id)
+        if order:commerce50.event(db,order.project_id,'payment.qr_sent',m.id)
     db.commit();return {'ok':True}
 
 class Outbound(BaseModel):
@@ -554,7 +574,9 @@ def sales_state(id:str,db:Session=Depends(dep)):
     reviews=db.scalars(select(WaSalesReview).where(WaSalesReview.chat_id==c.chat_id,WaSalesReview.status=='pending')).all()
     lead=db.get(Lead,c.lead_id) if c.lead_id else None
     facts=jload(memory.facts_json) if memory else {}
-    return {'lead':{'id':lead.id,'name':lead.name,'company':lead.company,'email':lead.email,'phone':lead.phone,'status':lead.status,'need':lead.need,'score':lead.score} if lead else None,
+    project=agent41.project_for(db,c.product_id);product=db.get(V3Product,c.product_id) if c.product_id else None
+    order=commerce50.latest_order(db,c,project);financial=commerce50.order_view(db,order) if order else None
+    return {'project_id':project.id if project else None,'product_name':product.name if product else None,'catalog_price':agent41.approved_price(product) if product else None,'financial':{'status':financial['status'],'amount':financial['amount'],'delivery_status':financial['delivery_status'],'receipt_count':len(financial['receipts'])} if financial else None,'lead':{'id':lead.id,'name':lead.name,'company':lead.company,'email':lead.email,'phone':lead.phone,'status':lead.status,'need':lead.need,'score':lead.score} if lead else None,
             'facts':facts,'next_action':next_sales_action(facts,lead),
             'opportunities':[dictrow(x) for x in opportunities],
             'reviews':[dictrow(x) for x in reviews],
@@ -576,7 +598,14 @@ def agent_decision(id:str,db:Session=Depends(dep)):
     prospect=compose_sales_context(c,facts,lead,db.get(V3Product,c.product_id) if c.product_id else None,[])['prospect']
     last=db.scalar(select(WebMessage).where(WebMessage.chat_id==c.chat_id,WebMessage.direction=='in')
                    .order_by(WebMessage.created_at.desc()).limit(1))
-    result=decision_report(last.body if last else '',facts,prospect)
+    project=agent41.project_for(db,c.product_id)
+    if agent41.read_config(project).enabled:
+        order=commerce50.latest_order(db,c,project)
+        latest_execution=db.scalar(select(Audit).where(Audit.action=='agent41_execution',Audit.ref_id==c.id,Audit.at>=last.created_at).order_by(Audit.at.desc()).limit(1)) if last else None
+        execution=jload(latest_execution.detail) if latest_execution else {}
+        result={'intent':execution.get('intent','sin_ejecucion_generativa_en_este_turno'),'funnel_stage':order.status if order else facts.get('microlab_stage','discovery'),'next_required_field':'verificacion_bancaria' if order and order.status=='pending_verification' else '', 'policy_version':'5.0 / Agent41','provider':execution.get('provider'),'model':execution.get('model')}
+    else:
+        result=decision_report(last.body if last else '',facts,prospect)
     result['mode']=c.mode
     result['auto_reply_enabled']=bool(conf(db).get('auto_reply'))
     result['calendar_auto_booking']=bool(conf(db).get('calendar_auto_booking'))
@@ -586,23 +615,32 @@ def agent_decision(id:str,db:Session=Depends(dep)):
 
 
 @router.get('/agent/metrics',dependencies=[Depends(admin)])
-def agent_metrics(days:int=Query(7,ge=1,le=90),db:Session=Depends(dep)):
+def agent_metrics(days:int=Query(7,ge=1,le=90),project_id:str='',db:Session=Depends(dep)):
     """Production operational metrics; success requires end-to-end conversation eval.
 
     These are counters, NOT claims of agent accuracy/conversion.
     """
     cutoff=utcnow()-timedelta(days=days)
+    scoped=None
+    if project_id:
+        project=db.get(GrowthProject,project_id)
+        if not project:raise HTTPException(404,'Proyecto inexistente')
+        scoped=select(WebChat.chat_id).where(WebChat.product_id==project.product_id)
     def count_messages(*states,direction=None):
         q=select(func.count(WebMessage.id)).where(WebMessage.created_at>=cutoff)
+        if scoped is not None:q=q.where(WebMessage.chat_id.in_(scoped))
         if states:q=q.where(WebMessage.state.in_(states))
         if direction:q=q.where(WebMessage.direction==direction)
         return db.scalar(q) or 0
-    audits=db.scalars(select(Audit).where(Audit.action=='wa_auto_suppressed',Audit.at>=cutoff)).all()
+    aq=select(Audit).where(Audit.action=='wa_auto_suppressed',Audit.at>=cutoff)
+    if scoped is not None:aq=aq.where(Audit.ref_id.in_(select(WebChat.id).where(WebChat.chat_id.in_(scoped))))
+    audits=db.scalars(aq).all()
     blocked={}
     for row in audits:
         blocked[row.detail]=blocked.get(row.detail,0)+1
-    opportunities=db.scalars(select(WaSalesOpportunity).where(WaSalesOpportunity.created_at>=cutoff,
-                                                              WaSalesOpportunity.kind=='demo')).all()
+    oq=select(WaSalesOpportunity).where(WaSalesOpportunity.created_at>=cutoff,WaSalesOpportunity.kind=='demo')
+    if scoped is not None:oq=oq.where(WaSalesOpportunity.chat_id.in_(scoped))
+    opportunities=db.scalars(oq).all()
     return {'days':days,'received':count_messages('received',direction='in'),
             'auto_sent':count_messages('auto_sent'), 'auto_failed':count_messages('auto_failed'),
             'model_errors':count_messages('model_error'),

@@ -9,11 +9,17 @@ from .autopilot_engine import execute_run,scheduled_tick,process_social
 from .auto_sync import sync_recent_ads
 from .v3_api import deliver_due_emails, seed_v3
 from .config import settings
+from .commerce50 import process_receipts,process_notifications
+from .ops51 import worker_loop as ops_worker_loop
+from .autonomous52 import worker_loop as autonomous_worker_loop
+from . import payments41
 from . import wa_sales_models  # metadata for GrowthOS 3.2
 
 logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
 
 async def one_cycle():
+ await process_receipts()
+ await process_notifications()
  with SessionLocal() as db:
   scheduled_tick(db)
   runs=db.scalars(select(AgentRun).where(AgentRun.status=='queued').order_by(AgentRun.created_at).limit(4)).all()
@@ -29,9 +35,7 @@ async def one_cycle():
  await asyncio.to_thread(deliver_due_emails)
  return len(ids)
 
-async def main():
- Base.metadata.create_all(bind=engine)
- with SessionLocal() as db:seed_v3(db)
+async def commerce_loop():
  logging.info('GrowthOS worker iniciado; polling cada %s s',settings().worker_poll_seconds)
  while True:
   try:
@@ -39,5 +43,10 @@ async def main():
    if n:logging.info('Procesadas %s ejecuciones',n)
   except Exception:logging.exception('Fallo de ciclo; se reintentará')
   await asyncio.sleep(max(2,settings().worker_poll_seconds))
+
+async def main():
+ Base.metadata.create_all(bind=engine)
+ with SessionLocal() as db:seed_v3(db)
+ await asyncio.gather(commerce_loop(),ops_worker_loop(),autonomous_worker_loop())
 
 if __name__=='__main__':asyncio.run(main())

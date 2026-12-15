@@ -38,6 +38,12 @@ async def lifespan(app:FastAPI):
   if not db.get(Business,1): db.add(Business(id=1));db.commit()
   seed_v3(db)
   bootstrap_projects(db)
+  from .migration50 import migrate
+  migrate(db)
+  from .ops51 import migrate as migrate_ops
+  migrate_ops(db)
+  from .autonomous52 import migrate as migrate_autonomous
+  migrate_autonomous(db)
  yield
 
 app=FastAPI(title='CORIVA GrowthOS',version='3.4.0',docs_url='/api/docs',openapi_url='/api/openapi.json',lifespan=lifespan)
@@ -51,7 +57,13 @@ from .agent41 import router as agent41_router
 app.include_router(agent41_router)
 from .payments41 import router as payments41_router
 app.include_router(payments41_router)
-app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings().app_cors_origins.split(',') if x.strip()],allow_methods=['GET','POST','PUT','PATCH','DELETE'],allow_headers=['X-API-Key','Content-Type'])
+from .commerce50 import router as commerce50_router
+app.include_router(commerce50_router)
+from .ops51 import router as ops51_router
+app.include_router(ops51_router)
+from .autonomous52 import router as autonomous52_router
+app.include_router(autonomous52_router)
+app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings().app_cors_origins.split(',') if x.strip()],allow_methods=['GET','POST','PUT','PATCH','DELETE'],allow_headers=['X-API-Key','X-Operator-Token','Content-Type'])
 
 def auth(x_api_key:str|None=Header(None)):
  if not x_api_key or not secrets.compare_digest(x_api_key,settings().app_api_key):raise HTTPException(401,'API Key incorrecta')
