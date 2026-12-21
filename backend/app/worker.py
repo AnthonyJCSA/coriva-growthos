@@ -12,13 +12,15 @@ from .config import settings
 from .commerce50 import process_receipts,process_notifications
 from .ops51 import worker_loop as ops_worker_loop
 from .autonomous52 import worker_loop as autonomous_worker_loop
-from . import payments41
+from . import payments41, moodle54
 from . import wa_sales_models  # metadata for GrowthOS 3.2
 
 logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
 
 async def one_cycle():
  await process_receipts()
+ await moodle54.process()
+ await moodle54.notify()
  await process_notifications()
  with SessionLocal() as db:
   scheduled_tick(db)

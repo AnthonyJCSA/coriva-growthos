@@ -86,6 +86,8 @@ def scoped(db,chat):
     if not project or project.status!='active' or not cfg or not cfg.enabled:return None,None,None
     product=db.get(V3Product,chat.product_id)
     price=approved_price(product) if product else None
+    from . import moodle54
+    if moodle54.is_project(db,project) and moodle54.enabled(db,project):price='S/42'
     if not price or Decimal(price[2:])<=0:return None,None,None
     return project,cfg,price[2:]
 
@@ -212,6 +214,11 @@ def decide(pid:str,oid:str,p:DecisionIn,x_operator_token:str|None=Header(None),d
     if o.status!='pending_verification':raise HTTPException(409,'Pedido no pendiente de verificación')
     ref=None
     if p.decision=='approve':
+        from .moodle54 import Enrollment
+        from .moodle55_contract import exact_price
+        linked=db.scalar(select(Enrollment).where(Enrollment.order_id==oid))
+        if linked and (linked.plan!='pro' or not exact_price(o.amount)):
+            raise HTTPException(422,'Pedido de matrícula no corresponde al acceso de S/42')
         ref=re.sub(r'[^A-Z0-9]','',p.bank_reference.upper())
         try:valid_amount=Decimal(p.amount)==Decimal(o.amount)
         except Exception:valid_amount=False

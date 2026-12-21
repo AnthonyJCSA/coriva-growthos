@@ -63,6 +63,8 @@ from .ops51 import router as ops51_router
 app.include_router(ops51_router)
 from .autonomous52 import router as autonomous52_router
 app.include_router(autonomous52_router)
+from .moodle54 import router as moodle54_router
+app.include_router(moodle54_router)
 app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings().app_cors_origins.split(',') if x.strip()],allow_methods=['GET','POST','PUT','PATCH','DELETE'],allow_headers=['X-API-Key','X-Operator-Token','Content-Type'])
 
 def auth(x_api_key:str|None=Header(None)):

@@ -273,6 +273,9 @@ def lead_summary(db,pid,ids):
         latest=orders[0] if orders else None
         approved=[o for o in orders if o.status=='approved']
         out[lid]={'payment_status':latest.status if latest else 'no_order','order_id':latest.id if latest else None,'order_amount':latest.amount if latest else None,'paid_total':str(sum((Decimal(o.amount) for o in approved),Decimal('0.00'))),'approved_orders':len(approved),'delivery_status':(db.get(Fulfillment,latest.id).status if db.get(Fulfillment,latest.id) else 'pending') if latest and latest.status=='approved' else 'not_started'}
+    from .moodle54 import Enrollment
+    for e in db.scalars(select(Enrollment).where(Enrollment.project_id==pid,Enrollment.lead_id.in_(ids))):
+        if e.lead_id in out:out[e.lead_id].setdefault('campus',{})[e.plan]=e.status
     return out
 
 router=APIRouter(prefix='/api/commerce50',dependencies=[Depends(auth)])
@@ -309,6 +312,9 @@ def deliver(pid:str,oid:str,p:DeliveryIn,x_operator_token:str|None=Header(None),
     project(db,pid);op=operator_for(db,pid,x_operator_token,{'delivery','supervisor'});o=db.get(PaymentOrder,oid)
     if not o or o.project_id!=pid:raise HTTPException(404,'Pedido inexistente')
     if o.status!='approved':raise HTTPException(409,'Pago no aprobado')
+    from .moodle54 import Enrollment
+    enrollment=db.scalar(select(Enrollment).where(Enrollment.order_id==oid))
+    if enrollment and enrollment.status!='enrolled':raise HTTPException(409,'La matrícula debe confirmarse en Moodle antes de registrar la entrega')
     f=db.get(Fulfillment,oid)
     if not f:f=Fulfillment(order_id=oid,status='pending');db.add(f);db.flush()
     changed=db.execute(update(Fulfillment).where(Fulfillment.order_id==oid,Fulfillment.status=='pending').values(status='delivered',operator_id=op.id,completed_at=utcnow(),evidence=p.evidence.strip()))
@@ -389,6 +395,10 @@ async def process_notifications(limit=4):
             e=db.scalar(select(CommercialEvent).where(CommercialEvent.kind=='notification.payment_approved',CommercialEvent.state=='queued').order_by(CommercialEvent.created_at).limit(1))
             if not e:return
             eid=e.id;o=db.get(PaymentOrder,e.subject_id)
+            from .moodle54 import Enrollment
+            enrollment=db.scalar(select(Enrollment).where(Enrollment.order_id==e.subject_id))
+            if enrollment:
+                e.state='done';e.error='campus_notification_separate';db.commit();continue
             c=db.scalar(select(WebChat).where(WebChat.chat_id==o.chat_id,WebChat.product_id==o.product_id,WebChat.lead_id==o.lead_id)) if o and o.project_id==e.project_id else None
             if not o or o.status!='approved' or not c:
                 e.state='blocked';e.error='order_or_chat_invalid';db.commit();continue

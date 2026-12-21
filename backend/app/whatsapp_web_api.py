@@ -22,7 +22,7 @@ from .v3_models import V3Product, V3Preference
 from .whatsapp_web_models import WebChat, WebMessage, WebPreference
 from .wa_sales_models import WaSalesMemory, WaSalesOpportunity, WaSalesReview
 from .project_models import GrowthProject, GrowthProjectLink
-from . import agent41, payments41, commerce50
+from . import agent41, payments41, commerce50, moodle54
 from .microlab_closer import is_microlab, intent as microlab_intent, reply as microlab_reply, record_inbound as microlab_record_inbound, safety_review as microlab_safety_review
 from .sales_agent_policy import intent_for_turn, missing_field, funnel_stage, decision_report, next_prompt, POLICY_VERSION
 from .wa_sales_engine import sales_funnel_reply, PURCHASE_RE, apply_customer_facts, jload, safe_context, compose_sales_context, review_reply, safe_fallback, EMAIL_RE, clean_name, wants_product_information, strip_role_prefix, handoff_information_text, verified_product_response, safe_demo_followup, next_sales_action
@@ -90,7 +90,9 @@ def set_config(data:SettingsIn,db:Session=Depends(dep)):
     if data.auto_reply:
         from .model_hub import runtime_model
         provider=data.model_provider if data.model_provider!='inherited' else runtime_model()[0]
-        if provider=='rules':raise HTTPException(422,'Selecciona primero un modelo generativo para responder automáticamente')
+        if provider=='rules':
+            p=agent41.project_for(db,data.product_id)
+            if not moodle54.is_project(db,p) or not moodle54.enabled(db,p):raise HTTPException(422,'Selecciona un modelo o el proyecto MicroLab con campus habilitado')
     row=db.get(WebPreference,'inbox')
     if not row: row=WebPreference(key='inbox');db.add(row)
     row.value=json.dumps(data.model_dump(),ensure_ascii=False)
@@ -206,6 +208,7 @@ def permitted(c,data,db,now,transactional=False):
     if c.product_id:
         project=db.scalar(select(GrowthProject).where(GrowthProject.product_id==c.product_id))
         if project and project.status!='active':return False,'project_not_active'
+        if moodle54.is_project(db,project) and not moodle54.pilot_allowed(db,c):return False,'microlab_pilot_only'
     if not hour_open(data,now):return False,'fuera_horario'
     if not transactional and any(x.last_reply_at and (now-x.last_reply_at).total_seconds()<data['min_reply_seconds'] for x in agent41.related_chats(db,c.chat_id)):return False,'limite_conversacion'
     # Count only outgoing auto messages, not manual replies or drafts.
@@ -234,6 +237,9 @@ async def compose_reply(db,c,history,data,agent_override=None):
     latest=history[-1].body if history else ''
     project=agent41.project_for(db,pid)
     cfg=agent_override or agent41.read_config(project)
+    if moodle54.is_project(db,project):
+        preview=moodle54.MENU if moodle54.enabled(db,project) else 'Campus MicroLab pendiente de configuración.'
+        return preview,'policy','moodle54_preview',{**ctx,'agent41':True,'agent41_policy':True,'current_intent':'campus_preview','approved_excerpts':[]}
     if project and product and (is_microlab(product) or payments41.config_for(db,project)):
         state_intent=microlab_intent(latest,previous_agent,facts.get('microlab_stage','')) if is_microlab(product) else intent_for_turn(latest,facts,previous_agent)
         state_answer=commerce50.status_reply(db,c,project,latest,state_intent)
@@ -447,7 +453,9 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
             .order_by(WebMessage.created_at.desc()).limit(1))
         product_id=chat.product_id
         selected=db.get(V3Product,product_id) if product_id else None
-        if is_microlab(selected):
+        if moodle54.is_project(db,agent41.project_for(db,product_id)):
+            pass # Campus policy records consent and order separately.
+        elif is_microlab(selected):
             microlab_record_inbound(db,chat,p.body,p.event_id,product_id,
                                    previous_reply=previous_out.body if previous_out else '')
         else:
@@ -461,6 +469,8 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
     db.commit()
     data=conf(db)
     if p.kind=='media':
+        if moodle54.is_project(db,commerce_project) and not moodle54.image_allowed(db,chat,commerce_project):
+            return {'send':False,'reason':'campus_receipt_requires_order'}
         related=agent41.related_chats(db,chat.chat_id)
         open_orders=list(db.scalars(select(payments41.PaymentOrder).where(payments41.PaymentOrder.chat_id.in_([x.chat_id for x in related]),payments41.PaymentOrder.status.in_(['awaiting_payment','pending_verification']))))
         if open_orders and (len(open_orders)>1 or open_orders[0].chat_id!=chat.chat_id):
@@ -477,9 +487,12 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
         db.commit()
         return {'send':False,'reason':'media_handover'}
     if not p.body.strip():return {'send':False,'reason':'empty_text'}
-    if command not in STOP and microlab_intent(p.body)=='payment_reported':
+    if not moodle54.is_project(db,commerce_project) and command not in STOP and microlab_intent(p.body)=='payment_reported':
         payments41.report_text(db,chat);db.commit()
-    if command in STOP:return {'send':False,'reason':'opted_out'}
+    if command in STOP:
+        if moodle54.is_project(db,commerce_project):
+            moodle54.cancel_unfinished(db,chat,commerce_project);db.commit()
+        return {'send':False,'reason':'opted_out'}
     mem=db.get(WaSalesMemory,chat.chat_id)
     customer_facts=jload(mem.facts_json) if mem else {}
     transactional=bool(data.get('calendar_auto_booking') and customer_facts.get('demo_requested'))
@@ -489,13 +502,22 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
         db.commit()
         return {'send':False,'reason':reason}
     history=db.scalars(select(WebMessage).where(WebMessage.chat_id==chat.chat_id).order_by(WebMessage.created_at.desc()).limit(12)).all()[::-1]
-    try:reply,provider,model,ctx=await compose_reply(db,chat,history,data)
+    campus_result=None
+    try:
+        if moodle54.is_project(db,commerce_project):
+            if moodle54.enabled(db,commerce_project) and not await moodle54.purchase_ready(p.body):
+                campus_result={'text':'El campus no está disponible para confirmar nuevas compras. No realices ninguna transferencia; solicita ayuda a un asesor.'}
+            else:
+                campus_result=moodle54.turn(db,chat,commerce_project,p.body)
+            reply,provider,model,ctx=campus_result['text'],'policy','moodle54',{'agent41':True,'agent41_policy':True,'current_intent':'campus'}
+        else:reply,provider,model,ctx=await compose_reply(db,chat,history,data)
     except Exception as exc:
+        if moodle54.is_project(db,commerce_project):db.rollback()
         db.add(WebMessage(chat_id=chat.chat_id,direction='out',related_id=p.event_id,body='',state='model_error',error=type(exc).__name__))
         db.add(Audit(action='wa_model_error',entity='whatsapp_web',ref_id=chat.id,detail=type(exc).__name__))
         db.commit();return {'send':False,'reason':'model_error'}
-    payment=None
-    if ctx.get('agent41') and ctx.get('agent41_policy'):
+    payment=campus_result if campus_result and campus_result.get('media') else None
+    if not campus_result and ctx.get('agent41') and ctx.get('agent41_policy'):
         payment=payments41.qr_reply(db,chat,ctx.get('current_intent'),p.body)
         if payment:reply=payment['text']
     if ctx.get('agent41'):
@@ -513,11 +535,14 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
     db.refresh(chat)
     allowed,reason=permitted(chat,conf(db),db,utcnow(),transactional=transactional)
     if not allowed:
+        if campus_result:db.rollback()
         db.add(Audit(action='wa_auto_suppressed',entity='whatsapp_web',ref_id=chat.id,detail=reason))
         db.commit()
         return {'send':False,'reason':reason}
     outbound=WebMessage(chat_id=chat.chat_id,direction='out',related_id=p.event_id,body=reply,state='auto_pending')
     db.add(outbound);chat.last_reply_at=utcnow()
+    if campus_result and campus_result.get('quote'):
+        db.flush();campus_result['quote'].quote_message_id=outbound.id
     if payment and payment.get('media') and payment.get('order_id'):
         db.flush();db.add(commerce50.PaymentDispatch(message_id=outbound.id,order_id=payment['order_id']))
     if ctx.get('agent41'):
@@ -576,8 +601,11 @@ def sales_state(id:str,db:Session=Depends(dep)):
     facts=jload(memory.facts_json) if memory else {}
     project=agent41.project_for(db,c.product_id);product=db.get(V3Product,c.product_id) if c.product_id else None
     order=commerce50.latest_order(db,c,project);financial=commerce50.order_view(db,order) if order else None
+    enrollment=moodle54.active(db,project,c) if moodle54.is_project(db,project) else None
+    if moodle54.is_project(db,project):
+        facts={'campus_plan':enrollment.plan,'campus_status':enrollment.status} if enrollment else {};opportunities=[]
     return {'project_id':project.id if project else None,'product_name':product.name if product else None,'catalog_price':agent41.approved_price(product) if product else None,'financial':{'status':financial['status'],'amount':financial['amount'],'delivery_status':financial['delivery_status'],'receipt_count':len(financial['receipts'])} if financial else None,'lead':{'id':lead.id,'name':lead.name,'company':lead.company,'email':lead.email,'phone':lead.phone,'status':lead.status,'need':lead.need,'score':lead.score} if lead else None,
-            'facts':facts,'next_action':next_sales_action(facts,lead),
+            'facts':facts,'campus':moodle54.row_view(db,enrollment) if enrollment else None,'next_action':('Revisar matrícula en el panel Moodle' if moodle54.is_project(db,project) else next_sales_action(facts,lead)),
             'opportunities':[dictrow(x) for x in opportunities],
             'reviews':[dictrow(x) for x in reviews],
             'note':'Solicitud de reunión no equivale a cita confirmada; no implica consentimiento para marketing.'}
@@ -599,7 +627,10 @@ def agent_decision(id:str,db:Session=Depends(dep)):
     last=db.scalar(select(WebMessage).where(WebMessage.chat_id==c.chat_id,WebMessage.direction=='in')
                    .order_by(WebMessage.created_at.desc()).limit(1))
     project=agent41.project_for(db,c.product_id)
-    if agent41.read_config(project).enabled:
+    if moodle54.is_project(db,project):
+        e=moodle54.active(db,project,c)
+        result={'intent':'campus_enrollment','funnel_stage':e.status if e else 'select_plan','next_required_field':{'collecting':'nombres, apellidos y correo','consent':'consentimiento','quoted':'confirmar cotización','awaiting_payment':'verificación bancaria y matrícula','failed':'revisión de matrícula'}.get(e.status,'') if e else 'ACCESO','policy_version':'5.5 / Campus','provider':'policy','model':'moodle54'}
+    elif agent41.read_config(project).enabled:
         order=commerce50.latest_order(db,c,project)
         latest_execution=db.scalar(select(Audit).where(Audit.action=='agent41_execution',Audit.ref_id==c.id,Audit.at>=last.created_at).order_by(Audit.at.desc()).limit(1)) if last else None
         execution=jload(latest_execution.detail) if latest_execution else {}
