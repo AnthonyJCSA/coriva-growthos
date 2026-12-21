@@ -219,17 +219,14 @@ def latest_order(db,chat,project):
     if not project or not chat.lead_id:return None
     return db.scalar(select(PaymentOrder).where(PaymentOrder.project_id==project.id,PaymentOrder.product_id==chat.product_id,PaymentOrder.chat_id==chat.chat_id,PaymentOrder.lead_id==chat.lead_id).order_by(PaymentOrder.created_at.desc(),PaymentOrder.id.desc()).limit(1))
 
-# A state query is never delegated to a text generator. Generic turns while a payment is pending
-# are conservatively treated as status questions, unless an explicit unrelated intent is recognized.
+# Never treat generic messages or acknowledgments as a financial status request.
 def status_question(text):
-    t=fold(text)
-    return bool(re.search(r'\b(?:valid[aoe]\w*|verific\w*|confirm\w*|aproba\w*|rechaza\w*|estado (?:del|de mi) (?:pago|pedido)|comprobante|voucher|deposito|recibieron|llego (?:mi|el) pago|ya esta|todo bien|mi acceso|activar mi|entrega|me enviaran|correo de acceso)\b',t))
-
+    from .microlab_agent57 import explicit_status
+    return explicit_status(text)
 def status_reply(db,chat,project,latest,intent):
     o=latest_order(db,chat,project)
     if intent in {'purchase','payment_details','payment_alternative','support','dispute'}:return None
-    if intent=='payment_reported' and not (o and o.status=='approved'):return None
-    if not status_question(latest) and not (o and intent in {'general','thanks','payment_reported'}):return None
+    if not status_question(latest):return None
     if not o:return 'No encuentro un pedido asociado a esta conversación. Un asesor puede revisar tu consulta de pago o acceso.'
     if o.status=='awaiting_payment':return 'Tu pedido está registrado. Todavía no tenemos un pago confirmado.'
     if o.status=='pending_verification':return 'Tu pedido sigue pendiente de verificación bancaria por CORIVA. Todavía no se confirma el pago ni se activa el acceso.'

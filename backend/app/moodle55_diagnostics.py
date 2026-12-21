@@ -1,11 +1,12 @@
 """Structured, redacted operational diagnostics for the existing restricted Moodle service."""
 import datetime
 import json
+import re
 import time
 import uuid
 import httpx
 
-VERSION = "5.5.0-rc1-hf1"
+VERSION = "5.5.0-rc1-hf2"
 FUNCTIONS = {"local_microlabbridge_health": "health", "local_microlabbridge_enrol": "enrol"}
 SAFE_CODES = {
     "invalidtoken": "invalid_token",
@@ -20,7 +21,9 @@ SAFE_CODES = {
 }
 MESSAGES = {
     "token_missing": "Token Moodle no configurado",
-    "http_403": "Moodle/hosting rechazo HTTP 403; revisar permisos y registro de seguridad con el administrador",
+    "token_format": "Token Moodle con formato invalido. Reconfigura el token restringido que funciono en la prueba manual",
+    "http_403": "El servicio devolvio HTTP 403 en JSON; revisa la autorizacion con el administrador",
+    "http_403_nonjson": "El endpoint devolvio HTTP 403 sin JSON de Moodle. No se pudo verificar el curso; compara los registros de esta solicitud con el administrador",
     "http_401": "Moodle/hosting rechazo HTTP 401; revisar credencial autorizada",
     "http_404": "Moodle REST no encontrado (HTTP 404); verificar instalacion y ruta",
     "http_429": "Moodle/hosting limito solicitudes (HTTP 429); esperar y revisar limites",
@@ -38,6 +41,14 @@ MESSAGES = {
     "moodle_rejected": "Moodle rechazo la solicitud; revisar configuracion del servicio",
     "invalid_function": "Funcion no permitida por el conector",
 }
+
+def token_state(token):
+    """Use the same token format as the restricted campus configurator."""
+    if not isinstance(token, str) or not token.strip():
+        return "missing"
+    return "configured" if re.fullmatch(r"[a-fA-F0-9]{32,128}", token.strip()) else "invalid"
+
+
 class CampusRemoteError(RuntimeError):
     def __init__(self, code, reference):
         self.code = code
@@ -70,7 +81,7 @@ async def call(campus, token, function, params, *, transport=None):
         "event": "microlab_moodle_rest",
         "utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "ref": reference, "operation": FUNCTIONS.get(function, "unknown"),
-        "http": None, "response_type": None
+        "http": None, "response_type": None, "http_version": None
     }
     def emit(code):
         record.update(result=code, elapsed_ms=round((time.monotonic() - started) * 1000))
@@ -82,8 +93,12 @@ async def call(campus, token, function, params, *, transport=None):
 
     if function not in FUNCTIONS:
         fail("invalid_function")
-    if not token:
+    state = token_state(token)
+    if state == "missing":
         fail("token_missing")
+    if state != "configured":
+        fail("token_format")
+    token = token.strip()
     try:
         async with httpx.AsyncClient(timeout=25, follow_redirects=False, trust_env=False, transport=transport) as client:
             r = await client.post(campus + "/webservice/rest/server.php",
@@ -96,9 +111,13 @@ async def call(campus, token, function, params, *, transport=None):
         fail("transport_error")
     record["http"] = r.status_code
     record["response_type"] = kind(r.headers.get("content-type", ""))
+    if r.http_version in ("HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/3"):
+        record["http_version"] = r.http_version
     # Preserve HTTP result before JSON parsing. Do not follow redirects or retry rejected traffic.
     if 300 <= r.status_code < 400:
         fail("http_redirect")
+    if r.status_code == 403 and record["response_type"] != "json":
+        fail("http_403_nonjson")
     if not 200 <= r.status_code < 300:
         fail("http_" + str(r.status_code))
     try:

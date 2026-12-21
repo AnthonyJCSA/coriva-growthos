@@ -22,7 +22,7 @@ from .v3_models import V3Product, V3Preference
 from .whatsapp_web_models import WebChat, WebMessage, WebPreference
 from .wa_sales_models import WaSalesMemory, WaSalesOpportunity, WaSalesReview
 from .project_models import GrowthProject, GrowthProjectLink
-from . import agent41, payments41, commerce50, moodle54
+from . import agent41, payments41, commerce50, moodle54, microlab_agent57
 from .microlab_closer import is_microlab, intent as microlab_intent, reply as microlab_reply, record_inbound as microlab_record_inbound, safety_review as microlab_safety_review
 from .sales_agent_policy import intent_for_turn, missing_field, funnel_stage, decision_report, next_prompt, POLICY_VERSION
 from .wa_sales_engine import sales_funnel_reply, PURCHASE_RE, apply_customer_facts, jload, safe_context, compose_sales_context, review_reply, safe_fallback, EMAIL_RE, clean_name, wants_product_information, strip_role_prefix, handoff_information_text, verified_product_response, safe_demo_followup, next_sales_action
@@ -443,7 +443,19 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
     db.add(Touch(lead_id=chat.lead_id,channel='whatsapp_web',direction='in',body=p.body[:2500],status='registrado',external_id='ww:'+p.event_id[:136]))
     command=p.body.strip().casefold()
     if command in STOP:chat.opted_out=True;chat.mode='human'
-    if any(x in command for x in ('hablar con asesor','hablar con una persona','atención humana','atencion humana','hablar con humano')):chat.mode='human'
+    if any(x in command for x in ('hablar con asesor','hablar con una persona','atención humana','atencion humana','hablar con humano')):
+        campus=moodle54.is_project(db,agent41.project_for(db,chat.product_id))
+        if not campus or not conf(db).get('auto_reply') or chat.mode=='human' or chat.opted_out:
+            chat.mode='human'
+            if campus:db.add(Audit(action='wa_handover',entity='whatsapp_web',ref_id=chat.id,detail='microlab:customer_requested'))
+    # Campaign consent withdrawal is durable even while the bot is paused or a human owns the chat.
+    if microlab_agent57.marketing_withdrawal(p.body):
+        project=agent41.project_for(db,chat.product_id)
+        if moodle54.is_project(db,project) and chat.lead_id:
+            lead=db.get(Lead,chat.lead_id)
+            if lead:
+                lead.consent_marketing=False
+                db.add(Audit(action='microlab_marketing_consent',entity='whatsapp_web',ref_id=chat.id,detail=project.id+':revoked'))
     if command in RESUME:chat.opted_out=False;chat.mode='bot'
     if p.kind=='text' and p.body.strip() and command not in STOP:
         # Short "sí" must be interpreted in the context of the assistant's last offer.
@@ -469,7 +481,7 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
     db.commit()
     data=conf(db)
     if p.kind=='media':
-        if moodle54.is_project(db,commerce_project) and not moodle54.image_allowed(db,chat,commerce_project):
+        if moodle54.is_project(db,commerce_project) and not moodle54.image_allowed(db,chat,commerce_project,p.body):
             return {'send':False,'reason':'campus_receipt_requires_order'}
         related=agent41.related_chats(db,chat.chat_id)
         open_orders=list(db.scalars(select(payments41.PaymentOrder).where(payments41.PaymentOrder.chat_id.in_([x.chat_id for x in related]),payments41.PaymentOrder.status.in_(['awaiting_payment','pending_verification']))))
@@ -481,12 +493,25 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
             allowed,reason=permitted(chat,conf(db),db,utcnow())
             if not allowed:return {'send':False,'reason':reason}
             reply='Recibimos tu imagen para revisar el comprobante. El pedido está pendiente de verificación bancaria por CORIVA; todavía no se confirma el pago.'
+            last=db.scalar(select(WebMessage).where(WebMessage.chat_id==chat.chat_id,WebMessage.direction=='out',WebMessage.state.in_(['auto_pending','auto_sent'])).order_by(WebMessage.created_at.desc()).limit(1))
+            if last and microlab_agent57.repeat_block(reply,last.body,utcnow()-last.created_at):
+                return {'send':False,'reason':'repeated_receipt_ack'}
             outbound=WebMessage(chat_id=chat.chat_id,direction='out',related_id=p.event_id,body=reply,state='auto_pending')
             db.add(outbound);chat.last_reply_at=utcnow();db.commit()
             return {'send':True,'reply':reply,'message_id':outbound.id}
         db.commit()
         return {'send':False,'reason':'media_handover'}
     if not p.body.strip():return {'send':False,'reason':'empty_text'}
+    if commerce_project and not moodle54.is_project(db,commerce_project) and command not in STOP and command not in RESUME:
+        order=commerce50.latest_order(db,chat,commerce_project)
+        if order and order.status=='approved':
+            t=microlab_agent57.exact(p.body)
+            # On a completed-payment chat, only clear commercial language or a brand mention
+            # should trigger the agent. Short confirmations can be handled by the operator.
+            commercial=microlab_agent57.explicit_status(t) or bool(re.search(r'\b(?:tradeos|microlab|coriva|moodle|cotizacion|licencia|soporte|asesor|demo|factura|reembolso|matricula|producto|pedido|comprobante)\b',t))
+            if not commercial or microlab_agent57.acknowledgement(t):
+                db.add(Audit(action='wa_auto_suppressed',entity='whatsapp_web',ref_id=chat.id,detail='approved_order_noncommercial'))
+                db.commit();return {'send':False,'reason':'approved_order_noncommercial'}
     if not moodle54.is_project(db,commerce_project) and command not in STOP and microlab_intent(p.body)=='payment_reported':
         payments41.report_text(db,chat);db.commit()
     if command in STOP:
@@ -509,7 +534,20 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
                 campus_result={'text':'El campus no está disponible para confirmar nuevas compras. No realices ninguna transferencia; solicita ayuda a un asesor.'}
             else:
                 campus_result=moodle54.turn(db,chat,commerce_project,p.body)
-            reply,provider,model,ctx=campus_result['text'],'policy','moodle54',{'agent41':True,'agent41_policy':True,'current_intent':'campus'}
+            if campus_result.get('silent'):
+                reason=campus_result.get('reason','noncommercial_or_ack')
+                db.add(Audit(action='wa_auto_suppressed',entity='whatsapp_web',ref_id=chat.id,detail=reason))
+                db.commit();return {'send':False,'reason':reason}
+            reply,provider,model,ctx=campus_result['text'],'policy','moodle57',{'agent41':True,'agent41_policy':True,'current_intent':campus_result.get('intent','campus')}
+            # Same message on the same chat is not a new response. Preserve explicit
+            # user-requested resends and quote actions; human escalation overrides suppression.
+            prior=next((x for x in reversed(history) if x.direction=='out' and x.state in ('auto_pending','auto_sent','manual_sent')),None)
+            if prior and microlab_agent57.repeat_block(reply,prior.body,utcnow()-prior.created_at,explicit_resend=bool(campus_result.get('quote') or microlab_agent57.exact(p.body) in ('reenviar qr','reenviar medios de pago'))):
+                if campus_result.get('handover'):
+                    chat.mode='human';db.add(Audit(action='wa_handover',entity='whatsapp_web',ref_id=chat.id,detail='microlab:'+campus_result['handover']))
+                db.add(Audit(action='wa_auto_suppressed',entity='whatsapp_web',ref_id=chat.id,detail='repeated_campus_reply'))
+                db.commit();return {'send':False,'reason':'repeated_campus_reply'}
+
         else:reply,provider,model,ctx=await compose_reply(db,chat,history,data)
     except Exception as exc:
         if moodle54.is_project(db,commerce_project):db.rollback()
@@ -539,6 +577,9 @@ async def inbound_turn(p,db,target=None,route_error='',hold=False,managed=False)
         db.add(Audit(action='wa_auto_suppressed',entity='whatsapp_web',ref_id=chat.id,detail=reason))
         db.commit()
         return {'send':False,'reason':reason}
+    if campus_result and campus_result.get('handover'):
+        chat.mode='human'
+        db.add(Audit(action='wa_handover',entity='whatsapp_web',ref_id=chat.id,detail='microlab:'+campus_result['handover']))
     outbound=WebMessage(chat_id=chat.chat_id,direction='out',related_id=p.event_id,body=reply,state='auto_pending')
     db.add(outbound);chat.last_reply_at=utcnow()
     if campus_result and campus_result.get('quote'):
